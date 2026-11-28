@@ -2,7 +2,7 @@ import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { firebaseConfig } from './firebase-config.js';
 import { cloudFor } from './cloud.js';
-import { defaultAlias, remainingText, statusAt, weekStart } from './game.js';
+import { WATCH_GRACE, WATCH_INTERVAL, WEEK, defaultAlias, remainingText, scoreRows, statusAt, validAlias, weekStart, weeklyHeat } from './game.js';
 import './style.css';
 
 const $ = id => document.getElementById(id);
@@ -27,8 +27,11 @@ let localStart = 0;
 let connected = false;
 let syncing = null;
 let busy = false;
-let rankCache = null;
-let rankRequest = null;
+let liveRanks = null;
+let lastRank = null;
+let lastRankView = '';
+let personalCheckAt = 0;
+let personalRequest = null;
 let installPrompt = null;
 let art = null;
 let sound = null;
@@ -36,6 +39,20 @@ let soundEnabled = stored('janbul:mute') === 'off';
 let sceneKey = '';
 let statusText = '';
 let hiddenAt = 0;
+const watchId = viewId();
+let watchRun = 0;
+let watchReady = false;
+let watchTask = null;
+let watchNext = 0;
+
+function viewId() {
+  const fresh = crypto.randomUUID();
+  try {
+    const id = sessionStorage.getItem('janbul:view') || fresh;
+    sessionStorage.setItem('janbul:view',id);
+    return id;
+  } catch { return fresh; }
+}
 
 function stored(key) {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -61,16 +78,70 @@ function clock() {
 }
 
 function saveResult(result,{showGain=false}={}) {
+  if (snapshot && connected && result.time < snapshot.time) return;
   const oldHeat = snapshot ? statusAt(snapshot.fire,snapshot.time).heat : null;
   snapshot = result;
   localStart = performance.now();
   const heat = statusAt(result.fire,result.time).heat;
   if (showGain && oldHeat !== null && heat > oldHeat) note('자리 비운 동안 열기 +' + fmt(heat - oldHeat));
-  remember(cacheKey(player.uid),JSON.stringify(result));
+  remember(cacheKey(player.uid),JSON.stringify({...result,savedOn:Date.now()}));
 }
 
 function guessedPrevious() {
   try { return JSON.parse(stored(cacheKey(player.uid))); } catch { return null; }
+}
+
+function previewTime(now) {
+  const watch = snapshot?.fire?.watch;
+  if (!watchReady || !connected || document.hidden || watch?.id !== watchId) return 0;
+  return Math.max(0,Math.min(WATCH_GRACE,now - watch.time));
+}
+
+function resetWatch() {
+  watchRun++;
+  watchReady = false;
+  watchNext = 0;
+}
+
+function pulseWatch(mode, time=clock()) {
+  if (!snapshot?.fire?.at || !cloud || !connected || watchTask) return;
+  const origin = cloud;
+  const run = watchRun;
+  const action = origin.watch(snapshot,watchId,mode,time);
+  if (!action) {
+    watchNext = performance.now() + 15_000;
+    if (mode === 'tick') watchReady = false;
+    return;
+  }
+  watchTask = (async () => {
+    try {
+      const updated = await action;
+      if (cloud !== origin) return;
+      saveResult(updated);
+      if (watchRun === run) watchReady = mode !== 'leave' && !document.hidden;
+      watchNext = performance.now() + WATCH_INTERVAL;
+    } catch {
+      if (cloud === origin) {
+        watchReady = false;
+        if (!document.hidden) await refresh();
+        watchNext = performance.now() + 10_000;
+      }
+    } finally {
+      watchTask = null;
+      if (cloud === origin) render();
+    }
+  })();
+}
+
+function maintainWatch() {
+  if (!connected || !snapshot?.fire?.at || document.hidden || busy || syncing || watchTask) return;
+  const now = clock();
+  if (!statusAt(snapshot.fire,now).active) return;
+  if (!watchReady) {
+    if (performance.now() >= watchNext) pulseWatch('join',now);
+  } else if (performance.now() >= watchNext || !statusAt(snapshot.fire,now,previewTime(now)).active) {
+    pulseWatch('tick',now);
+  }
 }
 
 async function refresh(showGain=false) {
@@ -102,7 +173,11 @@ async function refresh(showGain=false) {
 
 function render() {
   const ready = Boolean(player && snapshot);
-  const state = statusAt(ready ? snapshot.fire : null,connected ? clock() : (snapshot?.time ?? 0));
+  const time = clock();
+  const preview = previewTime(time);
+  const state = statusAt(ready ? snapshot.fire : null,time,preview);
+  const confirmed = statusAt(snapshot?.fire,time);
+  const double = Boolean(watchReady && connected && !document.hidden && confirmed.active);
   $('signin').hidden = Boolean(player);
   $('signout').hidden = !player;
   $('ranks').hidden = !player;
@@ -111,10 +186,12 @@ function render() {
   $('title').textContent = state.stage.title;
   $('progress').hidden = !ready;
   $('fuel').hidden = !player;
-  $('fuel').disabled = !ready || !connected || busy || Boolean(state.active);
+  $('fuel').disabled = !ready || !connected || busy || Boolean(confirmed.active);
   $('level').textContent = (state.tier + 1) + '단계';
   $('alias').hidden = !player;
   $('alias').textContent = player ? snapshot?.fire?.alias ?? defaultAlias(player.uid) : '';
+  $('speed').hidden = !confirmed.active;
+  $('speed').textContent = double ? '2배 속도로 타는 중' : '기본 속도로 타는 중';
 
   if (ready) {
     $('meter').hidden = !state.next;
@@ -126,21 +203,21 @@ function render() {
   }
 
   $('fuel-label').textContent = busy ? '연료 넣는 중' : !ready ? '내 불 불러오는 중'
+    : confirmed.active && !state.active ? '연료가 다 탔는지 확인 중'
     : state.active ? (state.active.fuel === '성냥' ? '불씨 타는 중' : state.active.fuel + ' 타는 중') : state.stage.action;
-  $('fuel-detail').textContent = state.active ? remainingText(state.remaining) + ' 남음'
+  $('fuel-detail').textContent = state.active ? remainingText(state.remaining / (double ? 2 : 1)) + ' 남음'
     : ready ? (state.tier === 0 ? '불씨가 약 1시간 타요' : '약 ' + state.stage.hours + '시간 타요') : '';
   $('fuel-mark').textContent = state.active ? '·' : '+';
 
-  const signature = state.tier + '/' + Boolean(state.active) + '/' + Boolean(snapshot?.fire);
+  const signature = state.tier + '/' + Boolean(state.active) + '/' + Boolean(snapshot?.fire?.at);
   if (signature !== sceneKey) {
     sceneKey = signature;
     $('scene').dataset.stage = String(state.tier);
     $('backdrop').src = media + fallbackByTier[state.tier];
-    art?.show(state.tier,Boolean(state.active),Boolean(snapshot?.fire));
+    art?.show(state.tier,Boolean(state.active),Boolean(snapshot?.fire?.at));
     sound?.setFlame(Boolean(state.active),state.tier);
   }
-  const info = rankCache?.info;
-  const rank = info?.week === weekStart(clock()) ? info.myRank : null;
+  const rank = liveRanks && lastRank?.week === weekStart(time) ? lastRank.myRank : null;
   $('ranks').firstChild.textContent = '주간 순위' + (rank ? ' ' + rank + '위 ' : ' ');
 }
 
@@ -150,20 +227,24 @@ onAuthStateChanged(auth,async user => {
   snapshot = null;
   syncing = null;
   connected = false;
-  rankCache = null;
-  rankRequest = null;
+  stopRanks();
+  lastRank = null;
+  resetWatch();
   busy = false;
   $('signin').disabled = false;
   note('');
   setMessage('');
   if (!user) {
     if ($('rank-dialog').open) $('rank-dialog').close();
+    if ($('alias-dialog').open) $('alias-dialog').close();
     render();
     return;
   }
   snapshot = guessedPrevious();
+  localStart = performance.now() - (snapshot?.savedOn ? Math.max(0,Date.now() - snapshot.savedOn) : 0);
   render();
   await refresh(true);
+  maintainWatch();
 });
 
 $('signin').addEventListener('click',async () => {
@@ -182,7 +263,17 @@ $('signin').addEventListener('click',async () => {
   }
 });
 $('signout').addEventListener('click',async () => {
-  try { await signOut(auth); } catch { setMessage('로그아웃을 마치지 못했어요. 다시 눌러 주세요.'); }
+  const end = clock();
+  const wasWatching = watchReady;
+  resetWatch();
+  try {
+    await watchTask;
+    if (wasWatching) {
+      pulseWatch('leave',end);
+      await watchTask;
+    }
+    await signOut(auth);
+  } catch { setMessage('로그아웃을 마치지 못했어요. 다시 눌러 주세요.'); }
 });
 
 $('fuel').addEventListener('click',async () => {
@@ -191,17 +282,19 @@ $('fuel').addEventListener('click',async () => {
   busy = true;
   render();
   try {
-    const previous = snapshot.fire?.revision;
+    await watchTask;
+    if (cloud !== origin) return;
+    const previous = snapshot.fire?.op;
     if (!await refresh()) return;
     if (cloud !== origin) return;
-    if (snapshot.fire?.revision !== previous || statusAt(snapshot.fire,snapshot.time).active) {
+    if (snapshot.fire?.op !== previous || statusAt(snapshot.fire,snapshot.time).active) {
       note('다른 화면에서 불이 먼저 바뀌었어요.');
       return;
     }
     const updated = await cloud.fuel(snapshot);
     if (cloud !== origin) return;
     saveResult(updated);
-    rankCache = null;
+    resetWatch();
     art?.burst();
     sound?.spark();
     note('불에 연료를 넣었어요.');
@@ -212,14 +305,19 @@ $('fuel').addEventListener('click',async () => {
     if (cloud === origin) {
       busy = false;
       render();
+      maintainWatch();
     }
   }
 });
 
 function showRanks(data) {
+  const view = JSON.stringify(data);
+  if (view === lastRankView) return;
+  lastRankView = view;
   const list = $('rank-list');
   list.replaceChildren();
-  $('week-ends').textContent = '다음 집계까지 ' + remainingText(data.endsAt - clock());
+  $('week-ends').textContent = '다음 집계까지 ' + data.remaining;
+  $('rank-live').hidden = false;
   $('rank-message').hidden = data.leading.length > 0;
   $('rank-message').textContent = '이번 주에 쌓인 열기를 기다리고 있어요.';
   for (const entry of data.leading) {
@@ -236,38 +334,130 @@ function showRanks(data) {
     list.append(item);
   }
   $('my-rank').textContent = data.myRank ? '내 순위 ' + data.myRank + '위 · ' + fmt(data.myScore) + ' 열기'
-    : '첫 열기가 쌓이면 순위에 참여해요.';
+    : data.myScore ? '내 열기 ' + fmt(data.myScore) + ' · 순위 확인 중' : '첫 열기가 쌓이면 순위에 참여해요.';
 }
 
-$('ranks').addEventListener('click',async () => {
-  if (!cloud) return;
-  if (!$('rank-dialog').open) $('rank-dialog').showModal();
-  if (rankCache && rankCache.info.week === weekStart(clock()) && performance.now() - rankCache.at < 120_000) {
-    showRanks(rankCache.info);
+function stopRanks() {
+  liveRanks?.subscription?.stop();
+  liveRanks = null;
+  personalRequest = null;
+  personalCheckAt = 0;
+  lastRankView = '';
+  $('rank-live').hidden = true;
+}
+
+function updateRanks() {
+  if (!liveRanks?.rows || !connected || document.hidden) return;
+  const now = clock();
+  const week = weekStart(now);
+  if (week !== liveRanks.week) { startRanks(); return; }
+  const candidates = scoreRows(liveRanks.rows,week,now);
+  const cutoff = candidates[19]?.score ?? 0;
+  if (liveRanks.edge !== null && cutoff <= liveRanks.edge) {
+    liveRanks.rows = null;
+    liveRanks.subscription.expand();
     return;
   }
-  if (rankRequest) return;
+  const leading = candidates.slice(0,20).map(row => ({
+    ...row,rank:candidates.findIndex(candidate => candidate.score === row.score) + 1,
+  }));
+  const ownRow = liveRanks.rows.find(row => row.id === player.uid);
+  const myScore = weeklyHeat(ownRow ?? snapshot.fire,week,now);
+  const exactHere = liveRanks.edge === null || myScore > liveRanks.edge;
+  const myRank = myScore > 0 && exactHere
+    ? candidates.filter(row => row.score > myScore).length + 1
+    : myScore && lastRank?.week === week ? lastRank.myRank : null;
+  if (myScore && !exactHere) checkPersonalRank();
+  lastRank = {week,myRank};
+  showRanks({leading,myScore,myRank,remaining:remainingText(week + WEEK - now)});
+}
+
+function checkPersonalRank() {
+  if (personalRequest || performance.now() < personalCheckAt) return;
+  const live = liveRanks;
   const origin = cloud;
+  personalCheckAt = performance.now() + WATCH_INTERVAL;
+  personalRequest = (async () => {
+    try {
+      const data = await origin.personalRank(await origin.read());
+      if (liveRanks === live && data.week === live.week) lastRank = data;
+    } catch { /* Keep displaying the live top of the table. */ }
+    finally { if (liveRanks === live) personalRequest = null; }
+  })();
+}
+
+async function startRanks() {
+  stopRanks();
+  if (!cloud || document.hidden || !$('rank-dialog').open) return;
+  const origin = cloud;
+  const live = {week:0,subscription:null,rows:null,edge:null};
+  liveRanks = live;
   $('rank-list').replaceChildren();
   $('my-rank').textContent = '';
   $('week-ends').textContent = '';
   $('rank-message').hidden = false;
   $('rank-message').textContent = '순위를 불러오는 중이에요.';
-  rankRequest = (async () => {
-    try {
-      if (!await refresh()) throw new Error('offline');
-      if (cloud !== origin) return;
-      const info = await origin.ranking(snapshot);
-      if (cloud !== origin) return;
-      rankCache = {info,at:performance.now()};
-      showRanks(info);
-      render();
-    } catch {
-      if (cloud === origin) $('rank-message').textContent = '순위를 불러오지 못했어요. 잠시 뒤 다시 열어 주세요.';
-    } finally {
-      if (cloud === origin) rankRequest = null;
-    }
-  })();
+  const unavailable = () => {
+    if (liveRanks !== live) return;
+    stopRanks();
+    $('rank-message').hidden = false;
+    $('rank-message').textContent = '순위를 불러오지 못했어요. 연결을 확인하고 다시 열어 주세요.';
+  };
+  try {
+    if (!await refresh()) { unavailable(); return; }
+    const {watchRanks} = await import('./live-ranks.js');
+    if (cloud !== origin || liveRanks !== live) return;
+    live.week = weekStart(clock());
+    live.subscription = watchRanks(auth.app,usingEmulator,live.week,(rows,edge) => {
+      if (liveRanks !== live) return;
+      live.rows = rows;
+      live.edge = edge;
+      updateRanks();
+    },unavailable);
+  } catch { unavailable(); }
+}
+
+$('ranks').addEventListener('click',() => {
+  if (!cloud || $('rank-dialog').open) return;
+  $('rank-dialog').showModal();
+  startRanks();
+});
+$('rank-dialog').addEventListener('close',stopRanks);
+
+$('help').addEventListener('click',() => $('help-dialog').showModal());
+$('alias').addEventListener('click',() => {
+  if (!player) return;
+  $('alias-input').value = $('alias').textContent;
+  $('alias-error').hidden = true;
+  $('alias-dialog').showModal();
+  $('alias-input').focus();
+  $('alias-input').select();
+});
+
+$('alias-form').addEventListener('submit',async event => {
+  event.preventDefault();
+  const alias = $('alias-input').value.trim().normalize('NFC');
+  function aliasError(message) {
+    $('alias-error').textContent = message;
+    $('alias-error').hidden = !message;
+  }
+  if (!validAlias(alias)) { aliasError('한글이나 영문, 숫자를 포함해 2~12자로 입력해 주세요.'); return; }
+  if (!cloud) return;
+  const origin = cloud;
+  const button = $('alias-save');
+  button.disabled = true;
+  aliasError('');
+  try {
+    await watchTask;
+    if (cloud !== origin || !await refresh()) throw new Error('offline');
+    const updated = await origin.rename(snapshot,alias);
+    if (cloud !== origin) return;
+    saveResult(updated);
+    $('alias-dialog').close();
+    render();
+  } catch {
+    if (cloud === origin) aliasError('이름을 저장하지 못했어요. 인터넷에 연결한 뒤 다시 눌러 주세요.');
+  } finally { button.disabled = false; }
 });
 
 function updateSound() {
@@ -294,24 +484,54 @@ updateSound();
 
 function markOffline() {
   if (!player) return;
+  resetWatch();
+  stopRanks();
   connected = false;
-  setMessage('연결이 돌아오면 내 불을 다시 확인해요.');
+  setMessage('연결이 끊겨 기본 속도로 타고 있어요. 다시 연결하면 진행 기록을 확인해요.');
+  if ($('rank-dialog').open) {
+    $('rank-message').hidden = false;
+    $('rank-message').textContent = '연결이 돌아오면 실시간 순위를 다시 표시해요.';
+  }
   render();
 }
 window.addEventListener('offline',markOffline);
-window.addEventListener('online',() => refresh(true));
+window.addEventListener('online',async () => {
+  if ($('rank-dialog').open) await startRanks();
+  else await refresh(true);
+  maintainWatch();
+});
 document.addEventListener('visibilitychange',() => {
   art?.setVisible(!document.hidden);
   if (document.hidden) {
     hiddenAt = Date.now();
+    const end = clock();
+    const wasWatching = watchReady;
+    const origin = cloud;
+    const run = watchRun + 1;
+    resetWatch();
+    if (wasWatching) {
+      const closeWatch = () => {
+        if (cloud === origin && run === watchRun && document.hidden) pulseWatch('leave',end);
+      };
+      if (watchTask) watchTask.then(closeWatch);
+      else closeWatch();
+    }
+    stopRanks();
     sound?.pause();
   }
   else {
+    resetWatch();
     if (soundEnabled) sound?.resume();
-    if (player && (!snapshot || Date.now() - hiddenAt > 15_000 || performance.now() - localStart > 30_000 || statusText)) refresh(true);
+    if ($('rank-dialog').open) startRanks();
+    else if (player && (!snapshot || Date.now() - hiddenAt > 15_000 || performance.now() - localStart > 30_000 || statusText)) refresh(true);
   }
 });
-setInterval(() => { if (!document.hidden && player) render(); },1000);
+setInterval(() => {
+  if (document.hidden || !player) return;
+  maintainWatch();
+  if (liveRanks) updateRanks();
+  render();
+},1000);
 
 window.addEventListener('beforeinstallprompt',event => {
   event.preventDefault();

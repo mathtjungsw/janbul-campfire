@@ -1,4 +1,4 @@
-import { MAX_DURATION, MAX_GAIN, WEEK, defaultAlias, newFire, scoreRows, weekStart, weeklyHeat } from './game.js';
+import { MAX_DURATION, MAX_GAIN, WEEK, defaultAlias, newFire, scoreRows, watchChange, weekStart, weeklyHeat } from './game.js';
 
 const int = value => ({integerValue:String(value)});
 const timestamp = time => ({timestampValue:new Date(time).toISOString()});
@@ -6,15 +6,22 @@ const compare = (fieldPath, op, value) => ({fieldFilter:{field:{fieldPath},op,va
 const and = (...filters) => ({compositeFilter:{op:'AND',filters}});
 const by = (fieldPath, direction='DESCENDING') => ({field:{fieldPath},direction});
 
+function decode(value) {
+  if ('timestampValue' in value) return Date.parse(value.timestampValue);
+  if ('integerValue' in value) return Number(value.integerValue);
+  if ('stringValue' in value) return value.stringValue;
+  return Object.fromEntries(Object.entries(value.mapValue.fields).map(([key,field]) => [key,decode(field)]));
+}
+
+function encode(value) {
+  if (typeof value === 'number') return int(value);
+  if (typeof value === 'string') return {stringValue:value};
+  return {mapValue:{fields:Object.fromEntries(Object.entries(value).map(([key,field]) => [key,encode(field)]))}};
+}
+
 function unpack(doc) {
   if (!doc) return null;
-  const fire = {};
-  for (const [key,value] of Object.entries(doc.fields)) {
-    if ('timestampValue' in value) fire[key] = Date.parse(value.timestampValue);
-    else if ('integerValue' in value) fire[key] = Number(value.integerValue);
-    else if ('stringValue' in value) fire[key] = value.stringValue;
-  }
-  return {...fire,id:doc.name.split('/').at(-1),revision:doc.updateTime,name:doc.name};
+  return {...decode({mapValue:{fields:doc.fields}}),id:doc.name.split('/').at(-1),revision:doc.updateTime,name:doc.name};
 }
 
 export function cloudFor(user, projectId, origin='https://firestore.googleapis.com') {
@@ -23,13 +30,14 @@ export function cloudFor(user, projectId, origin='https://firestore.googleapis.c
   const name = database + '/documents/fires/' + user.uid;
   const pendingName = 'janbul:pending:' + user.uid;
 
-  async function request(path, body) {
+  async function request(path, body, keepalive = false) {
     const token = await user.getIdToken();
     const response = await fetch(endpoint + ':' + path, {
       method:'POST',
       headers:{Authorization:'Bearer ' + token,'Content-Type':'application/json'},
       body:JSON.stringify(body),
       signal:AbortSignal.timeout(15000),
+      keepalive,
     });
     const result = await response.json();
     if (!response.ok) {
@@ -68,12 +76,9 @@ export function cloudFor(user, projectId, origin='https://firestore.googleapis.c
     const alias = snapshot.fire?.alias ?? defaultAlias(user.uid);
     for (let attempt = 0; attempt < 2; attempt++) {
       const data = newFire(snapshot.fire,snapshot.time,alias,pending.op);
-      const fields = Object.fromEntries(Object.entries(data).map(([key,value]) => [
-        key, typeof value === 'number' ? int(value) : {stringValue:value},
-      ]));
       try {
         const result = await request('commit',{writes:[{
-          update:{name,fields},
+          update:{name,fields:encode(data).mapValue.fields},
           currentDocument:revision ? {updateTime:revision} : {exists:false},
           updateTransforms:[{fieldPath:'at',setToServerValue:'REQUEST_TIME'}],
         }]});
@@ -98,6 +103,35 @@ export function cloudFor(user, projectId, origin='https://firestore.googleapis.c
         throw error;
       }
     }
+  }
+
+  async function update(snapshot, fields, transform, keepalive) {
+    const revision = snapshot.fire?.revision;
+    const write = {
+      update:{name,fields:encode(fields).mapValue.fields},
+      updateMask:{fieldPaths:Object.keys(fields)},
+      currentDocument:revision ? {updateTime:revision} : {exists:false},
+    };
+    if (transform) write.updateTransforms = [{fieldPath:transform,setToServerValue:'REQUEST_TIME'}];
+    const result = await request('commit',{writes:[write]},keepalive);
+    const saved = result.writeResults[0];
+    const fire = {...snapshot.fire,...fields,id:user.uid,name,revision:saved.updateTime};
+    if (transform) fire.watch.time = Date.parse(saved.transformResults[0].timestampValue);
+    return {fire,readTime:result.commitTime,time:Date.parse(result.commitTime)};
+  }
+
+  async function rename(snapshot,alias) {
+    try {
+      return await update(snapshot,{alias});
+    } catch (error) {
+      if (error.status !== 400 && error.status !== 409) throw error;
+      return update(await read(),{alias});
+    }
+  }
+
+  function watch(snapshot,id,mode,time) {
+    const change = watchChange(snapshot.fire,id,mode,time);
+    return change ? update(snapshot,{watch:change},'watch.time',mode === 'leave') : null;
   }
 
   const currentWeek = week => compare('week','EQUAL',int(week));
@@ -125,38 +159,24 @@ export function cloudFor(user, projectId, origin='https://firestore.googleapis.c
     return Number(result.find(row => row.result)?.result.aggregateFields.matching.integerValue ?? 0);
   }
 
-  async function ranking(snapshot) {
+  async function personalRank(snapshot) {
     const {readTime,time,fire} = snapshot;
     const week = weekStart(time);
-    const weekFilter = currentWeek(week);
-    const rankOrder = [by('bound'),by('__name__')];
-    // The carry-in score stays in this week even if the previous burn's owner never refuels.
-    const carry = rankedPages(and(
-      compare('at','GREATER_THAN',timestamp(week - MAX_DURATION)),
-      compare('at','LESS_THAN',timestamp(week)),
-    ),[by('at'),by('__name__')],readTime);
-    const currentTop = rankedPages(weekFilter,rankOrder,readTime,(rows,tail) => {
-      const cutoff = scoreRows(rows,week,time)[19]?.score;
-      return cutoff > tail.bound;
-    });
-    const [topCandidates,carryCandidates] = await Promise.all([currentTop,carry]);
-    const rows = scoreRows([...topCandidates,...carryCandidates],week,time);
-    const leading = rows.slice(0,20).map(row => ({
-      ...row,rank:rows.findIndex(candidate => candidate.score === row.score) + 1,
-    }));
     const myScore = weeklyHeat(fire,week,time);
-    let myRank = leading.find(row => row.id === user.uid)?.rank ?? null;
-    if (myScore > 0 && myRank === null) {
-      const [guaranteed,mightBeatMe] = await Promise.all([
-        count(and(weekFilter,compare('bound','GREATER_THAN',int(myScore + MAX_GAIN))),readTime),
-        rankedPages(and(weekFilter,compare('bound','GREATER_THAN',int(myScore)),
-          compare('bound','LESS_THAN_OR_EQUAL',int(myScore + MAX_GAIN))),rankOrder,readTime),
-      ]);
-      const more = scoreRows([...mightBeatMe,...carryCandidates],week,time).filter(row => row.score > myScore).length;
-      myRank = guaranteed + more + 1;
-    }
-    return {week,asOf:time,endsAt:week + WEEK,leading,myScore,myRank};
+    if (!myScore) return {week,myRank:null};
+    const filter = currentWeek(week);
+    const rankOrder = [by('bound'),by('__name__')];
+    const [guaranteed,possible,carry] = await Promise.all([
+      count(and(filter,compare('bound','GREATER_THAN',int(myScore + MAX_GAIN))),readTime),
+      rankedPages(and(filter,compare('bound','GREATER_THAN',int(myScore)),
+        compare('bound','LESS_THAN_OR_EQUAL',int(myScore + MAX_GAIN))),rankOrder,readTime),
+      myScore < MAX_GAIN ? rankedPages(and(
+        compare('at','GREATER_THAN',timestamp(week - MAX_DURATION)),compare('at','LESS_THAN',timestamp(week)),
+      ),[by('at'),by('__name__')],readTime) : [],
+    ]);
+    const more = scoreRows([...possible,...carry],week,time).filter(row => row.score > myScore).length;
+    return {week,myRank:guaranteed + more + 1};
   }
 
-  return {read,fuel,ranking};
+  return {read,fuel,rename,watch,personalRank};
 }

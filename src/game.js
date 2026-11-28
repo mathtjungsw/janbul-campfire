@@ -1,6 +1,8 @@
 export const HOUR = 3_600_000;
 export const WEEK = 7 * 24 * HOUR;
 export const FIRST_KST_MONDAY = Date.UTC(1970, 0, 4, 15);
+export const WATCH_INTERVAL = 60_000;
+export const WATCH_GRACE = 75_000;
 
 export const stages = [
   { heat:0, hours:1, gain:12, title:'작은 불씨', fuel:'성냥', action:'성냥 긋기' },
@@ -16,26 +18,51 @@ export const MAX_GAIN = Math.max(...stages.map(stage => stage.gain));
 export const weekStart = time => FIRST_KST_MONDAY + Math.floor((time - FIRST_KST_MONDAY) / WEEK) * WEEK;
 export const tierAt = heat => stages.findLastIndex(stage => heat >= stage.heat);
 
-export function earnedAt(fire, time) {
-  if (!fire) return 0;
-  const elapsed = Math.min(duration(fire.tier), Math.max(0, time - fire.at));
-  return Math.floor(elapsed * stages[fire.tier].gain / duration(fire.tier));
+function effectiveElapsed(fire, time, preview = 0) {
+  if (!fire?.at) return 0;
+  if (time <= fire.at) return 0;
+  const watch = fire.watch;
+  const extra = time === fire.week + WEEK ? watch?.before ?? 0 : watch?.extra ?? 0;
+  return Math.min(duration(fire.tier), time - fire.at + extra + preview);
+}
+
+export function earnedAt(fire, time, preview = 0) {
+  if (!fire?.at) return 0;
+  return Math.floor(effectiveElapsed(fire, time, preview) * stages[fire.tier].gain / duration(fire.tier));
 }
 
 export function weeklyHeat(fire, week, time) {
-  if (!fire) return 0;
+  if (!fire?.at) return 0;
   const bank = fire.week === week ? fire.bank : 0;
   return bank + Math.max(0, earnedAt(fire, Math.min(time, week + WEEK)) - earnedAt(fire, week));
 }
 
-export function statusAt(fire, time) {
-  const heat = (fire?.base ?? 0) + earnedAt(fire, time);
+export function statusAt(fire, time, preview = 0) {
+  const heat = (fire?.base ?? 0) + earnedAt(fire, time, preview);
   const tier = tierAt(heat);
   const stage = stages[tier];
   const next = stages[tier + 1];
-  const remaining = fire ? Math.max(0, fire.at + duration(fire.tier) - time) : 0;
+  const remaining = fire?.at ? duration(fire.tier) - effectiveElapsed(fire, time, preview) : 0;
   return {heat, tier, stage, next, remaining, active: remaining > 0 ? stages[fire.tier] : null};
 }
+
+export function watchChange(fire, id, mode, time) {
+  const old = fire.watch;
+  const keep = mode !== 'join';
+  const elapsed = old ? Math.floor(time - old.time) : 0;
+  if (keep && (old?.id !== id || elapsed < 0 || elapsed > WATCH_GRACE)) return null;
+  if (!keep && old?.id && old.id !== id && elapsed <= WATCH_GRACE) return null;
+  const claim = keep ? old.time + elapsed : 0;
+  const before = keep ? Math.max(0, Math.min(claim, fire.week + WEEK) - old.time) : 0;
+  return {
+    id: mode === 'leave' ? '' : id,
+    claim,
+    extra: (old?.extra ?? 0) + (keep ? elapsed : 0),
+    before: (old?.before ?? 0) + before,
+  };
+}
+
+export const validAlias = name => /^[가-힣a-zA-Z0-9 _-]{2,12}$/.test(name) && /[가-힣a-zA-Z0-9]/.test(name);
 
 export function newFire(fire, time, alias, op) {
   const state = statusAt(fire, time);

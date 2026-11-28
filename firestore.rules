@@ -19,10 +19,14 @@ service cloud.firestore {
           && (state.week - 313200000) % 604800000 == 0
           && state.week <= time && time < state.week + 604800000;
       }
-      function valid(doc) {
+      function validAlias(alias) {
+        return alias is string && alias.size() >= 2 && alias.size() <= 12
+          && alias.matches('^[가-힣a-zA-Z0-9 _-]+$') && alias.matches('.*[가-힣a-zA-Z0-9].*');
+      }
+      function onlyAlias(doc) { return doc.keys().hasOnly(['alias']) && validAlias(doc.alias); }
+      function validFuel(doc) {
         return doc.keys().hasOnly(['alias','base','tier','week','bank','bound','op','at'])
-          && doc.alias is string && doc.alias.size() >= 2 && doc.alias.size() <= 12
-          && doc.alias.matches('^[가-힣a-zA-Z0-9 _-]+$')
+          && validAlias(doc.alias)
           && doc.base is int && doc.base >= 0
           && doc.tier is int && doc.tier == tierFor(doc.base)
           && doc.week is int && doc.bank is int && doc.bank >= 0 && doc.bank <= doc.base
@@ -33,20 +37,62 @@ service cloud.firestore {
       function bankFor(old, start) {
         let length = duration(old.tier);
         let full = gain(old.tier);
-        let offset = start - old.at.toMillis();
+        let prior = start == old.week + 604800000 ? getWatch(old).before : 0;
+        let offset = start - old.at.toMillis() + prior;
         return old.week == start ? old.bank + full
           : offset >= length ? 0
           : full - int(offset * full / length);
       }
+      function getWatch(doc) {
+        return doc.get('watch', {'id':'','time':doc.at,'extra':0,'before':0,'claim':0});
+      }
+      function burningAt(doc, millis, extra) {
+        return millis - doc.at.toMillis() + extra < duration(doc.tier);
+      }
+      function rename() {
+        return next().diff(previous()).affectedKeys().hasOnly(['alias']) && validAlias(next().alias);
+      }
+      function changeWatch() {
+        let old = getWatch(previous());
+        let watch = next().watch;
+        let elapsed = watch.claim - old.time.toMillis();
+        let boundary = previous().week + 604800000;
+        let untilBoundary = boundary - old.time.toMillis();
+        let before = untilBoundary <= 0 ? 0 : (elapsed < untilBoundary ? elapsed : untilBoundary);
+        let now = request.time.toMillis();
+        return next().diff(previous()).affectedKeys().hasOnly(['watch'])
+          && watch.keys().hasOnly(['id','time','extra','before','claim'])
+          && watch.id is string && (watch.id == '' || watch.id.matches('^[a-f0-9-]{36}$'))
+          && watch.time == request.time
+          && watch.claim is int && watch.extra is int && watch.before is int
+          && (
+            (watch.claim == 0 && watch.id != ''
+              && (old.id == '' || old.id == watch.id || now - old.time.toMillis() > 75000)
+              && burningAt(previous(), now, old.extra)
+              && watch.extra == old.extra && watch.before == old.before)
+            ||
+            (watch.claim > 0 && old.id != '' && (watch.id == old.id || watch.id == '')
+              && elapsed >= 0 && elapsed <= 75000 && watch.claim <= now
+              && now - watch.claim <= 15000
+              && burningAt(previous(), old.time.toMillis(), old.extra)
+              && watch.extra == old.extra + elapsed && watch.before == old.before + before)
+          );
+      }
+      function firstFuel() { return next().base == 0 && next().bank == 0; }
+      function refuel() {
+        return next().op != previous().op
+          && !burningAt(previous(), request.time.toMillis(), getWatch(previous()).extra)
+          && next().base == previous().base + gain(previous().tier)
+          && next().bank == bankFor(previous(), next().week);
+      }
       allow get: if owner(uid);
       // Only the minimal score projection is stored here. No Google profile data is saved.
       allow list: if googleUser();
-      allow create: if owner(uid) && valid(next()) && next().base == 0 && next().bank == 0;
-      allow update: if owner(uid) && valid(next())
-        && next().op != previous().op && next().alias == previous().alias
-        && request.time.toMillis() >= previous().at.toMillis() + duration(previous().tier)
-        && next().base == previous().base + gain(previous().tier)
-        && next().bank == bankFor(previous(), next().week);
+      allow create: if owner(uid) && (onlyAlias(next()) || (validFuel(next()) && firstFuel()));
+      allow update: if owner(uid) && (rename()
+        || (previous().keys().hasAll(['at']) && next().keys().hasAll(['watch']) && changeWatch())
+        || (validFuel(next()) && next().alias == previous().alias
+          && (onlyAlias(previous()) ? firstFuel() : refuel())));
       allow delete: if false;
     }
   }

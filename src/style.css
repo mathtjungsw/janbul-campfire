@@ -34,6 +34,7 @@ h1 {font-size:35px;text-shadow:0 2px 12px #000b}
 .fire-note {align-self:center;margin:0 12px 22px;padding:5px 10px;border:1px solid #8d6046;background:#191c17e8;border-radius:8px;font-size:12px;color:#ffd5b2}
 .hearth {padding:2px 19px max(16px,env(safe-area-inset-bottom));position:relative;margin-top:-4px}
 .level {color:#ffac72;font-weight:700;font-size:12px;line-height:1;margin:0 0 7px}
+.speed {color:#f9bd87;font-size:12px;margin:0 0 9px}
 .hearth h2 {font-size:28px;margin-bottom:10px}
 #welcome {color:#d9cebb;font-size:14px;margin:0 0 15px}
 .meter-label {display:flex;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;color:#d8cdbd;font-size:12px;margin-bottom:6px}
@@ -55,6 +56,8 @@ h1 {font-size:35px;text-shadow:0 2px 12px #000b}
 .account {display:flex;flex-wrap:wrap;gap:5px 12px;align-items:center;justify-content:flex-end;margin:5px 0 0;color:#c9c1b3;font-size:12px}
 .account span {margin-right:auto}
 .account button {color:#d9cfbc;min-height:40px;padding:0 2px;border:0;background:none;font-size:12px}
+.account #alias {margin-right:auto;color:#f2c79d}
+.account #alias::after {content:"  ✎";color:#f5a46d}
 .rank-dialog {padding:0;border:1px solid #655448;border-radius:19px;width:min(calc(100% - 20px),430px);max-height:calc(100svh - 24px);background:#151913;color:#fff2df}
 .rank-dialog::backdrop {background:#101511bd;backdrop-filter:blur(6px)}
 .rank-header {padding:16px 18px 17px;background:linear-gradient(0deg,#151913,#1017137c),url('../public/media/fire.webp') center 46%/cover}
@@ -69,6 +72,16 @@ h1 {font-size:35px;text-shadow:0 2px 12px #000b}
 #rank-message,.my-rank,.rank-footer {font-size:13px;margin:12px 18px;color:#d6cbb9}
 .my-rank {color:#ffcb9f}
 .rank-footer {padding-top:10px;border-top:1px solid #766b5d57;margin-bottom:18px}
+.live {display:inline-block;margin-left:4px;color:#b0ddbb;font-size:11px}
+.live::before {content:"";display:inline-block;width:6px;height:6px;margin-right:4px;vertical-align:2px;border-radius:50%;background:currentColor}
+.small-dialog {padding:17px 19px 21px}
+.small-dialog h2 {font-size:27px;margin:14px 0}
+.help-list {margin:0;padding-left:18px;color:#e3d5c1;font-size:14px;line-height:1.6}
+.help-list li + li {margin-top:10px}
+.help-list strong {color:#ffcd9f}
+#alias-form label {display:block;color:#e3d5c1;font-size:14px;margin:0 0 7px}
+#alias-input {width:100%;min-height:46px;padding:8px 11px;background:#21241b;border:1px solid #816954;border-radius:9px;color:#fff0de;font:inherit}
+#alias-hint {font-size:12px;color:#c9bbaa;margin:7px 0}
 @media (min-width:461px) {
   .game {box-shadow:0 0 52px #0007;border-inline:1px solid #46413a85}
 }

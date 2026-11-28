@@ -17,6 +17,7 @@
         <header class="top">
           <h1>잔불</h1>
           <div class="actions">
+            <button class="quiet" type="button" id="help">사용법</button>
             <button class="quiet" type="button" id="sound" aria-label="모닥불 소리 켜기" aria-pressed="false">
               <span class="sound-bars" aria-hidden="true"><b></b><b></b><b></b></span>
             </button>
@@ -29,6 +30,7 @@
         <p class="level" id="level" hidden></p>
         <h2 id="title">작은 불씨</h2>
         <p id="welcome">성냥 하나로 시작해, 숲을 밝히는 불을 키워요.</p>
+        <p id="speed" class="speed" hidden></p>
         <div id="progress" hidden>
           <div class="meter-label"><span id="next"></span><strong id="heat"></strong></div>
           <div class="meter" id="meter" role="progressbar" aria-label="다음 연료까지의 성장" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"><b id="fill"></b></div>
@@ -42,7 +44,7 @@
         </button>
         <p class="connection" id="connection" role="status" hidden></p>
         <div class="account">
-          <span id="alias" hidden></span>
+          <button id="alias" type="button" hidden></button>
           <button type="button" id="install" hidden>홈 화면에 설치</button>
           <button type="button" id="signout" hidden>로그아웃</button>
         </div>
@@ -51,13 +53,39 @@
         <header class="rank-header">
           <form method="dialog"><button class="quiet" type="submit">‹ 불멍으로</button></form>
           <h2 id="ranking-title">주간 순위</h2>
-          <p>이번 주에 쌓은 열기</p>
+          <p>이번 주에 쌓은 열기 <span class="live" id="rank-live" hidden>실시간</span></p>
           <p id="week-ends"></p>
         </header>
         <p id="rank-message" role="status" hidden></p>
         <ol id="rank-list" class="rank-list"></ol>
         <p id="my-rank" class="my-rank"></p>
         <p class="rank-footer">매주 월요일 00:00에 새 순위가 시작돼요.</p>
+      </dialog>
+      <dialog id="help-dialog" class="rank-dialog" aria-labelledby="help-title">
+        <div class="small-dialog">
+          <form method="dialog"><button class="quiet" type="submit">‹ 닫기</button></form>
+          <h2 id="help-title">사용법</h2>
+          <ul class="help-list">
+            <li><strong>연료는 한 번만 넣어요.</strong> 성냥에서 시작하고 열기가 쌓이면 잔가지와 장작이 차례로 열려요.</li>
+            <li><strong>앱을 닫아도 불은 타요.</strong> 연료가 다 타면 열기 적립이 멈추고, 그동안 키운 불은 그대로 남아요.</li>
+            <li><strong>켜서 보면 2배로 타요.</strong> 인터넷에 연결한 채 게임 화면을 보고 있을 때 적용돼요. 화면을 끄거나 앱을 닫으면 기본 속도로 타요.</li>
+            <li><strong>이번 주 열기로 겨뤄요.</strong> 순위표를 열면 점수와 순위가 자동으로 갱신돼요. 매주 월요일 0시에 순위가 새로 시작해요.</li>
+            <li><strong>이름을 눌러 바꿔요.</strong> 불 화면 하단에서 순위표에 표시할 불지기 이름을 수정할 수 있어요.</li>
+          </ul>
+        </div>
+      </dialog>
+      <dialog id="alias-dialog" class="rank-dialog" aria-labelledby="alias-title">
+        <div class="small-dialog">
+          <form method="dialog"><button class="quiet" type="submit">‹ 닫기</button></form>
+          <h2 id="alias-title">불지기 이름 변경</h2>
+          <form id="alias-form">
+            <label for="alias-input">순위표에 표시할 이름</label>
+            <input id="alias-input" name="nickname" type="text" required minlength="2" maxlength="12" autocomplete="off" aria-describedby="alias-hint">
+            <p id="alias-hint">한글·영문·숫자·공백·밑줄·붙임표로 2~12자</p>
+            <p id="alias-error" class="connection" role="status" hidden></p>
+            <button class="primary" id="alias-save" type="submit">이름 저장</button>
+          </form>
+        </div>
       </dialog>
     </main>
     <script type="module" src="/src/main.js"></script>
