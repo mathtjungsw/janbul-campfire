@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function googleUser() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+    function owner(uid) { return googleUser() && request.auth.uid == uid; }
+    match /fires/{uid} {
+      function next() { return request.resource.data; }
+      function previous() { return resource.data; }
+      function duration(tier) { return [3600000,10800000,21600000,28800000,43200000][tier]; }
+      function gain(tier) { return [12,48,120,184,312][tier]; }
+      function tierFor(heat) {
+        return heat >= 1216 ? 4 : heat >= 480 ? 3 : heat >= 120 ? 2 : heat >= 24 ? 1 : 0;
+      }
+      function startsThisWeek(state) {
+        let time = request.time.toMillis();
+        return state.week >= 313200000
+          && (state.week - 313200000) % 604800000 == 0
+          && state.week <= time && time < state.week + 604800000;
+      }
+      function valid(doc) {
+        return doc.keys().hasOnly(['alias','base','tier','week','bank','bound','op','at'])
+          && doc.alias is string && doc.alias.size() >= 2 && doc.alias.size() <= 12
+          && doc.alias.matches('^[가-힣a-zA-Z0-9 _-]+$')
+          && doc.base is int && doc.base >= 0
+          && doc.tier is int && doc.tier == tierFor(doc.base)
+          && doc.week is int && doc.bank is int && doc.bank >= 0 && doc.bank <= doc.base
+          && doc.bound is int && doc.bound == doc.bank + gain(doc.tier)
+          && doc.op is string && doc.op.matches('^[a-f0-9-]{36}$')
+          && doc.at is timestamp && doc.at == request.time && startsThisWeek(doc);
+      }
+      function bankFor(old, start) {
+        let length = duration(old.tier);
+        let full = gain(old.tier);
+        let offset = start - old.at.toMillis();
+        return old.week == start ? old.bank + full
+          : offset >= length ? 0
+          : full - int(offset * full / length);
+      }
+      allow get: if owner(uid);
+      // Only the minimal score projection is stored here. No Google profile data is saved.
+      allow list: if googleUser();
+      allow create: if owner(uid) && valid(next()) && next().base == 0 && next().bank == 0;
+      allow update: if owner(uid) && valid(next())
+        && next().op != previous().op && next().alias == previous().alias
+        && request.time.toMillis() >= previous().at.toMillis() + duration(previous().tier)
+        && next().base == previous().base + gain(previous().tier)
+        && next().bank == bankFor(previous(), next().week);
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#151913">
+    <meta name="description" content="성냥 하나에서 시작해 숲을 밝히는 불로. 하루에 잠깐 들러 모닥불을 키우는 게임.">
+    <link rel="manifest" href="%BASE_URL%manifest.webmanifest">
+    <link rel="icon" href="%BASE_URL%media/icon-192.png">
+    <title>잔불 · 모닥불 키우기</title>
+  </head>
+  <body>
+    <main class="game" id="game">
+      <section class="scene" id="scene" aria-label="숲속 모닥불" data-stage="0">
+        <img class="backdrop" id="backdrop" src="%BASE_URL%media/ember.webp" alt="">
+        <div id="visual" class="visual" aria-hidden="true"></div>
+        <header class="top">
+          <h1>잔불</h1>
+          <div class="actions">
+            <button class="quiet" type="button" id="sound" aria-label="모닥불 소리 켜기" aria-pressed="false">
+              <span class="sound-bars" aria-hidden="true"><b></b><b></b><b></b></span>
+            </button>
+            <button class="quiet" type="button" id="ranks" hidden>주간 순위 <span aria-hidden="true">›</span></button>
+          </div>
+        </header>
+        <p class="fire-note" id="note" aria-live="polite" hidden></p>
+      </section>
+      <section class="hearth">
+        <p class="level" id="level" hidden></p>
+        <h2 id="title">작은 불씨</h2>
+        <p id="welcome">성냥 하나로 시작해, 숲을 밝히는 불을 키워요.</p>
+        <div id="progress" hidden>
+          <div class="meter-label"><span id="next"></span><strong id="heat"></strong></div>
+          <div class="meter" id="meter" role="progressbar" aria-label="다음 연료까지의 성장" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"><b id="fill"></b></div>
+        </div>
+        <button class="primary" id="signin" type="button" disabled>
+          <span class="google-mark" aria-hidden="true">G</span> 구글로 로그인
+        </button>
+        <button class="primary fuel" id="fuel" type="button" hidden>
+          <span><strong id="fuel-label"></strong><small id="fuel-detail"></small></span>
+          <span class="fuel-mark" id="fuel-mark" aria-hidden="true">+</span>
+        </button>
+        <p class="connection" id="connection" role="status" hidden></p>
+        <div class="account">
+          <span id="alias" hidden></span>
+          <button type="button" id="install" hidden>홈 화면에 설치</button>
+          <button type="button" id="signout" hidden>로그아웃</button>
+        </div>
+      </section>
+      <dialog id="rank-dialog" class="rank-dialog" aria-labelledby="ranking-title">
+        <header class="rank-header">
+          <form method="dialog"><button class="quiet" type="submit">‹ 불멍으로</button></form>
+          <h2 id="ranking-title">주간 순위</h2>
+          <p>이번 주에 쌓은 열기</p>
+          <p id="week-ends"></p>
+        </header>
+        <p id="rank-message" role="status" hidden></p>
+        <ol id="rank-list" class="rank-list"></ol>
+        <p id="my-rank" class="my-rank"></p>
+        <p class="rank-footer">매주 월요일 00:00에 새 순위가 시작돼요.</p>
+      </dialog>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

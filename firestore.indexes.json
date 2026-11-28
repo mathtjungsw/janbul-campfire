@@ -1,0 +1,13 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "fires",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "week", "order": "ASCENDING" },
+        { "fieldPath": "bound", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

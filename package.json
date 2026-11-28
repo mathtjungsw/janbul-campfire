@@ -1,0 +1,24 @@
+{
+  "name": "janbul-campfire",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "test": "node --test test/game.test.js",
+    "test:rules": "node test/firestore.integration.js",
+    "build": "vite build && node tools/build-offline.js",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "firebase": "^13.4.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "vite": "^8.4.0"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.13.6"
+  }
+}
