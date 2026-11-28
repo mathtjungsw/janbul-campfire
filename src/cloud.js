@@ -130,7 +130,9 @@ export function cloudFor(user, projectId, origin='https://firestore.googleapis.c
   }
 
   function watch(snapshot,id,mode,time) {
-    const change = watchChange(snapshot.fire,id,mode,time);
+    // Commit timestamps can be slightly ahead of the timestamp checked by security rules.
+    const claimTime = Math.max(snapshot.fire.watch?.time ?? 0,time - 500);
+    const change = watchChange(snapshot.fire,id,mode,mode === 'join' ? time : claimTime);
     return change ? update(snapshot,{watch:change},'watch.time',mode === 'leave') : null;
   }
 
